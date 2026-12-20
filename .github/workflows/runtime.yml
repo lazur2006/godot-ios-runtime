@@ -84,7 +84,7 @@ jobs:
             CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/Product" build
           cd "$RUNNER_TEMP/Product"
           test -s GodotRuntime.app/GodotRuntime.pck
-          xcrun lipo -verify_arch arm64 GodotRuntime.app/GodotRuntime
+          xcrun lipo GodotRuntime.app/GodotRuntime -verify_arch arm64
           otool -L GodotRuntime.app/GodotRuntime
           plutil -lint GodotRuntime.app/Info.plist
           ditto -c -k --keepParent --norsrc GodotRuntime.app "$GITHUB_WORKSPACE/runtime.zip"
