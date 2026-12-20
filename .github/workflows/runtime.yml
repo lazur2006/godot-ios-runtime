@@ -1,0 +1,100 @@
+name: Build Godot iOS runtime
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - name: Fetch official Godot 4.5.1 tools and validate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://github.com/godotengine/godot-builds/releases/download/4.5.1-stable
+          curl --retry 3 -fsSL "$base/Godot_v4.5.1-stable_export_templates.tpz" -o templates.tpz
+          curl --retry 3 -fsSL "$base/Godot_v4.5.1-stable_macos.universal.zip" -o editor.zip
+          shasum -a 256 -c <<'CHECKSUM'
+          1998af37f1387684e2c211cdb483daf492fc64dc6b12096bddcdca25b6910c86  templates.tpz
+          65c27959d02aaacfc131ec7ecb90179ba8045200cb02982bf2be96d117010b8a  editor.zip
+          CHECKSUM
+          ditto -x -k editor.zip .
+          tpl="$HOME/Library/Application Support/Godot/export_templates/4.5.1.stable"
+          mkdir -p "$tpl"
+          unzip -p templates.tpz templates/ios.zip > "$tpl/ios.zip"
+          cd "$tpl"
+          echo "4b30d6b49eada4dc0ae9f5301c142b62fcb16f495168f261df3fea433c0af637  ios.zip" | shasum -a 256 -c -
+      - name: Export a minimal plugin-free project
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir source export
+          echo '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"><rect width="1024" height="1024" fill="#172438"/><circle cx="512" cy="512" r="290" fill="#77c2df"/></svg>' > source/icon.svg
+          cat > source/project.godot <<'PROJECT'
+          config_version=5
+          [application]
+          config/name="GodotRuntime"
+          config/icon="res://icon.svg"
+          run/main_scene="res://main.tscn"
+          [rendering]
+          renderer/rendering_method="mobile"
+          textures/vram_compression/import_etc2_astc=true
+          PROJECT
+          cat > source/main.tscn <<'SCENE'
+          [gd_scene format=3]
+
+          [node name="Root" type="Node"]
+          SCENE
+          cat > source/export_presets.cfg <<'PRESET'
+          [preset.0]
+          name="iOS"
+          platform="iOS"
+          runnable=false
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path="../export/GodotRuntime.ipa"
+          [preset.0.options]
+          application/app_store_team_id="LOCALTEAM0"
+          application/bundle_identifier="org.example.godotruntime"
+          application/targeted_device_family=1
+          application/export_project_only=true
+          application/short_version="1.0"
+          application/version="1.0"
+          architectures/arm64=true
+          PRESET
+          godot="$PWD/Godot.app/Contents/MacOS/Godot"
+          "$godot" --headless --path source --import
+          "$godot" --headless --path source --export-release iOS "$PWD/export/GodotRuntime.ipa"
+          test -s export/GodotRuntime.pck
+          cd export
+          shasum -a 256 -c <<'CHECKSUM'
+          b377e0d1281c746adbb3a10bccee029bb079957de7ab4bba8040dc5b8371b5bc  GodotRuntime.xcframework/ios-arm64/libgodot.a
+          cb5686f0fbb0dad9756a9a2fe36fd17ff2e77598950682668ccedb5a290f0510  MoltenVK.xcframework/ios-arm64/libMoltenVK.a
+          CHECKSUM
+      - name: Link unsigned arm64 application
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -project export/GodotRuntime.xcodeproj -target GodotRuntime \
+            -sdk iphoneos -configuration Release ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/Product" build
+          cd "$RUNNER_TEMP/Product"
+          test -s GodotRuntime.app/GodotRuntime.pck
+          xcrun lipo -verify_arch arm64 GodotRuntime.app/GodotRuntime
+          otool -L GodotRuntime.app/GodotRuntime
+          plutil -lint GodotRuntime.app/Info.plist
+          ditto -c -k --keepParent --norsrc GodotRuntime.app "$GITHUB_WORKSPACE/runtime.zip"
+          shasum -a 256 "$GITHUB_WORKSPACE/runtime.zip"
+      - name: Save unsigned runtime
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: godot-ios-runtime
+          path: runtime.zip
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
